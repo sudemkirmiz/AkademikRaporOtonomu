@@ -33,20 +33,20 @@ zenginleştirilebilir ve tek tıkla `.docx` formatında dışa aktarılabilir.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                    pywebview (Masaüstü)                      │
-│                           │                                  │
-│   ┌───────────────────────┼───────────────────────┐          │
-│   │  Streamlit (8501)     │     FastAPI (8000)     │          │
-│   │                       │                        │          │
-│   │  ┌────────────────────▼─────────────────────┐  │          │
-│   │  │         Agent Pipeline (SSE)             │  │          │
-│   │  │   Researcher → Writer → Reviewer         │  │          │
-│   │  │              ↕                           │  │          │
-│   │  │        RAG Service (ChromaDB)            │  │          │
-│   │  │              ↕                           │  │          │
-│   │  │   Ollama  /  Groq  /  Anthropic          │  │          │
-│   │  └──────────────────────────────────────────┘  │          │
-│   └────────────────────────────────────────────────┘          │
+│                    pywebview (Masaüstü)                     │
+│                           │                                 │
+│   ┌───────────────────────┼───────────────────────┐         │
+│   │  Streamlit (8501)     │     FastAPI (8000)     │        │
+│   │                       │                        │        │
+│   │  ┌────────────────────▼─────────────────────┐  │        │
+│   │  │         Agent Pipeline (SSE)             │  │        │
+│   │  │   Researcher → Writer → Reviewer         │  │        │
+│   │  │              ↕                           │  │        │
+│   │  │        RAG Service (ChromaDB)            │  │        │
+│   │  │              ↕                           │  │        │
+│   │  │   Ollama  /  Groq  /  Anthropic          │  │        │
+│   │  └──────────────────────────────────────────┘  │        │
+│   └────────────────────────────────────────────────┘        │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -272,12 +272,10 @@ pyinstaller rapor_ajani.spec --clean
 
 ---
 
-## 📄 Lisans
+## 📧 İletişim
 
-Bu proje eğitim ve araştırma amaçlı geliştirilmiştir.
+**Geliştirici:** Sudem Kırmız
 
----
+**Takım:** YZT | MEVZUU
 
-<p align="center">
-  <b>TEKNOFEST 2026</b> için geliştirilmiştir 🚀
-</p>
+**GitHub:** [https://github.com/sudemkirmiz](https://github.com/sudemkirmiz)
