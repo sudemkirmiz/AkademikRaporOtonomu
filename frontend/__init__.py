@@ -1,0 +1,1 @@
+# AkademikRaporOtonomu - Frontend Package
