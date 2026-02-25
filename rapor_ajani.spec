@@ -77,8 +77,8 @@ for search_root in [base_python, venv_python]:
         for pattern in ['ffi*.dll', 'libffi*.dll']:
             for dll in glob.glob(os.path.join(lib_bin, pattern)):
                 _add_if_exists(dll)
-        # Also include OpenSSL DLLs (often needed by httpx/urllib3)
-        for pattern in ['libcrypto*.dll', 'libssl*.dll']:
+        # Also include OpenSSL DLLs, sqlite3, and expat
+        for pattern in ['libcrypto*.dll', 'libssl*.dll', 'sqlite3.dll', 'libexpat.dll']:
             for dll in glob.glob(os.path.join(lib_bin, pattern)):
                 _add_if_exists(dll)
 
@@ -93,6 +93,9 @@ hiddenimports = [
     'ctypes',
     'ctypes.util',
     '_ctypes',
+
+    # sqlite
+    'sqlite3',
 
     # matplotlib
     'matplotlib',
@@ -162,6 +165,9 @@ hiddenimports = list(set(hiddenimports))
 upx_exclude = [
     '_ctypes.pyd',
     '_ctypes_test.pyd',
+    '_sqlite3.pyd',
+    'sqlite3.dll',
+    'libexpat.dll',
     'ffi.dll',
     'ffi-7.dll',
     'ffi-8.dll',
@@ -194,7 +200,6 @@ a = Analysis(
         'tkinter',
         '_tkinter',
         'test',
-        'unittest',
     ],
     noarchive=False,
 )
@@ -210,12 +215,12 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name='RaporAjani',
-    debug=True,                      # Hata ayıklama için açık (üretimde False yap)
+    debug=False,                      # Hata ayıklama için açık (üretimde False yap)
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
     upx_exclude=upx_exclude,         # Kritik DLL'leri UPX'ten koru
-    console=True,                    # Hata ayıklama için açık (üretimde False yap)
+    console=False,                    # Hata ayıklama için açık (üretimde False yap)
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

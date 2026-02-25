@@ -45,6 +45,10 @@ data/exports/*
 *.docx
 crash_log.txt
 
+# PyInstaller & Executables
+*.exe
+_internal/
+
 # OS
 .DS_Store
 Thumbs.db

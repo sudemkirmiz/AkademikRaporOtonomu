@@ -27,6 +27,16 @@ import signal
 import urllib.request
 import urllib.error
 
+# ── Patch signal to prevent ValueError in Streamlit/FastAPI background threads ──
+_original_signal = signal.signal
+
+def _patched_signal(signum, handler):
+    if threading.current_thread() is threading.main_thread():
+        return _original_signal(signum, handler)
+    return None
+
+signal.signal = _patched_signal  # type: ignore
+
 
 def kill_port(port):
     """Kill any process currently listening on the given port (Windows only)."""

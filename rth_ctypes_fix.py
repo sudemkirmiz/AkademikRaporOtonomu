@@ -27,7 +27,27 @@ if getattr(sys, 'frozen', False):
 
     # Force-load _ctypes early to validate DLL availability
     try:
+        import ctypes
         import _ctypes  # noqa: F401
+        
+        # Pre-load known Anaconda DLLs into process memory before extensions are imported.
+        # This solves "Belirtilen modül bulunamadı" errors.
+        preload_dlls = [
+            'zlib.dll',
+            'libcrypto-3-x64.dll', 
+            'libssl-3-x64.dll', 
+            'sqlite3.dll', 
+            'libexpat.dll'
+        ]
+        
+        for dll_name in preload_dlls:
+            try:
+                dll_path = os.path.join(bundle_dir, dll_name)
+                if os.path.exists(dll_path):
+                    ctypes.CDLL(dll_path)
+            except Exception as e:
+                print(f"[rth_ctypes_fix] WARNING: Failed to preload {dll_name}: {e}")
+            
     except ImportError as e:
         import traceback
         print(f"[rth_ctypes_fix] FATAL: Cannot load _ctypes: {e}")

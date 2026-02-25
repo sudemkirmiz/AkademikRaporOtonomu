@@ -241,17 +241,19 @@ set ANTHROPIC_MODEL=claude-3-5-sonnet-20241022
 
 ---
 
-## 📦 Exe Olarak Derleme
+## 📦 Masaüstü Uygulaması (EXE) Derleme
+
+Proje, bağımsız bir Windows yürütülebilir (`.exe`) dosyasına dönüştürülebilir. Özellikle Streamlit ve FastAPI'nin arka planda sorunsuz çalışması, paketleme esnasında karşılaşılan DLL hatalarının (SQLite ve pyexpat) `rth_ctypes_fix.py` ile önceden yüklenmesi sistem tarafından otomatik olarak ele alınmıştır.
+
+Uygulamayı derlemek için sanal ortamınız (venv) aktifken şu komutu çalıştırın:
 
 ```bash
-pyinstaller rapor_ajani.spec --clean
+pyinstaller rapor_ajani.spec --clean --noconfirm
 ```
 
-Çıktı: `dist/RaporAjani/RaporAjani.exe`
+**İşlem tamamlandığında `dist/RaporAjani/RaporAjani.exe` dosyası oluşacaktır.**
 
-> [!NOTE]
-> İlk çalıştırmada `rapor_ajani.spec` dosyasında `debug=True` ve `console=True` ile test edin.
-> Her şey çalışınca bunları `False` yapın.
+Bu dosyaya çift tıkladığınızda arka planda sunucular başlar ve modern bir masaüstü penceresi (pywebview) içerisinde Streamlit arayüzü açılır. Herhangi bir çökme veya açılmama sorunu yaşarsanız, uygulamanın `.exe`'siyle aynı dizindeki `crash_log.txt` dosyasını inceleyebilirsiniz.
 
 ---
 
