@@ -21,8 +21,10 @@ zenginleştirilebilir ve tek tıkla `.docx` formatında dışa aktarılabilir.
 | **Multi-Agent Pipeline** | Araştırmacı, Yazar ve Editör ajanlar sıralı çalışır |
 | **RAG Desteği** | PDF'lerden vektör veritabanı (ChromaDB) oluşturma ve referanslı yazım |
 | **3 LLM Sağlayıcı** | **Ollama** (yerel & bulut), **Groq** ve **Anthropic** desteği |
+| **Arka Plan Üretim** | Background thread ile kesintisiz rapor üretimi — sayfa değişse bile devam eder |
 | **SSE Streaming** | Gerçek zamanlı ajan durumu ve üretim akışı |
 | **Grafik Üretimi** | Pasta, Çubuk, Radar, Zaman Çizelgesi, Mimari ve Akış diyagramları |
+| **Grafik–Bölüm Eşleştirme** | Grafikler hedef rapor bölümüne atanır, export'ta otomatik yerleşir |
 | **DOCX Export** | TEKNOFEST formatında Word belgesi oluşturma |
 | **Glassmorphism UI** | Premium AI Startup hissiyatında modern karanlık tema |
 | **Masaüstü Uygulaması** | PyInstaller + pywebview ile tek `.exe` dağıtım |
@@ -235,9 +237,32 @@ set ANTHROPIC_MODEL=claude-3-5-sonnet-20241022
 
 1. **📚 Veri Odası** — PDF'lerinizi yükleyin, ChromaDB'ye otomatik işlenir
 2. **⚙️ Proje & Şablon** — Şablon seçin, proje adı/özet bilgilerini girin
-3. **🧠 Otonom Üretim** — Ajanları başlatın, SSE ile canlı ilerleme takibi
-4. **📥 Düzenleme & Dışa Aktar** — Üretilen metni düzenleyin, DOCX olarak indirin
-5. **📊 Grafik Oluşturucu** — Pasta, çubuk, radar vb. grafikler oluşturup ekleyin
+3. **📊 Grafik Oluşturucu** — Sidebar'dan grafik ayarlarını yapın, önizleyin, hedef bölüme ekleyin veya PNG olarak indirin
+4. **🧠 Otonom Üretim** — Arka planda kesintisiz rapor üretimi başlatın. Sayfa değiştirseniz bile işlem devam eder, canlı ilerleme ve ajan logları görüntülenir
+5. **📥 Düzenleme & Dışa Aktar** — Üretilen metni düzenleyin, eklenen grafikleri yönetin (kaldırma desteği), DOCX olarak indirin
+
+---
+
+## 📊 Grafik Yönetimi
+
+Grafik Oluşturucu sayfası iki bölüme ayrılmıştır:
+
+### Sidebar (Sol Panel)
+- **Grafik Türü** seçimi (Pasta, Çubuk, Radar, Zaman Çizelgesi, Mimari, Akış)
+- **Hedef Bölüm** dropdown'ı — grafiğin rapora ekleneceği bölümü seçin
+- **Grafik Başlığı**, etiketler, değerler ve gelişmiş JSON düzenleme
+- **🎨 Grafiği Oluştur / Önizle** butonu
+
+### Ana Ekran (Sağ Taraf)
+- Önizleme görüntüsü
+- **📥 PNG Olarak İndir** — grafiği bilgisayara kaydet
+- **📎 Rapora Ekle** — seçilen hedef bölüme grafiği ekle
+- **🔄 Temizle** — önizlemeyi sıfırla
+
+### Düzenleme Sayfasında Grafik Yönetimi
+- Eklenen grafikler ilgili bölümlerin altında görüntülenir
+- **🗑️ Kaldır** butonu ile istenmeyen grafikler silinebilir
+- Silinen grafikler DOCX çıktısında da yer almaz
 
 ---
 

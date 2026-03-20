@@ -250,9 +250,9 @@ _CHART_JSON_FORMATS: dict[str, str] = {
     "pie": '{"title": "Başlık", "labels": ["Etiket1", "Etiket2", ...], "values": [sayı1, sayı2, ...]}',
     "bar": '{"title": "Başlık", "labels": ["Etiket1", "Etiket2", ...], "values": [sayı1, sayı2, ...]}',
     "radar": '{"title": "Başlık", "labels": ["Kriter1", "Kriter2", ...], "values": [sayı1, sayı2, ...]}',
-    "timeline": '{"title": "Başlık", "events": [{"label": "Aşama", "start": başlangıç_ay, "end": bitiş_ay}, ...]}',
-    "architecture": '{"title": "Başlık", "boxes": [{"label": "Bileşen", "x": 0.0-1.0, "y": 0.0-1.0}, ...]}',
-    "flowchart": '{"title": "Başlık", "boxes": [{"label": "Adım", "x": 0.0-1.0, "y": 0.0-1.0}, ...]}',
+    "timeline": '{"title": "Başlık", "events": [{"label": "Aşama", "start": başlangıç_ay, "end": bitiş_ay}, ...]} (En fazla 3 adet etkinlik oluştur)',
+    "architecture": '{"title": "Başlık", "boxes": [{"label": "Bileşen", "x": 0.0-1.0, "y": 0.0-1.0}, ...]} (En fazla 4 adet bileşen oluştur)',
+    "flowchart": '{"title": "Başlık", "boxes": [{"label": "Adım", "x": 0.0-1.0, "y": 0.0-1.0}, ...]} (En fazla 4 adet adım oluştur, soldan sağa akış sırasına göre x değerlerini artırarak düzenle)',
 }
 
 _CHART_DATA_SYSTEM = """\
@@ -448,13 +448,21 @@ async def chart_preview(body: ChartRequest):
                     ha="center", va="center", color="#e8e8f0",
                     fontsize=9, fontweight="bold", zorder=3,
                 )
-            for i in range(len(boxes) - 1):
-                ax.annotate(
-                    "", xy=(boxes[i+1]["x"] - 0.09, boxes[i+1]["y"]),
-                    xytext=(boxes[i]["x"] + 0.09, boxes[i]["y"]),
-                    arrowprops=dict(arrowstyle="->", color="#a29bfe", lw=2),
-                    zorder=1,
-                )
+            if chart_type == "flowchart":
+                for i in range(len(boxes) - 1):
+                    ax.annotate(
+                        "", xy=(boxes[i+1]["x"] - 0.09, boxes[i+1]["y"]),
+                        xytext=(boxes[i]["x"] + 0.09, boxes[i]["y"]),
+                        arrowprops=dict(arrowstyle="->", color="#a29bfe", linewidth=2),
+                        zorder=1,
+                    )
+            elif chart_type == "architecture" and len(boxes) > 1:
+                cx, cy = boxes[0]["x"], boxes[0]["y"]
+                for i in range(1, len(boxes)):
+                    ax.plot(
+                        [cx, boxes[i]["x"]], [cy, boxes[i]["y"]],
+                        color="#a29bfe", linestyle="--", linewidth=1.5, zorder=1, alpha=0.6
+                    )
         else:
             ax.text(
                 0.5, 0.5, f"Desteklenmeyen grafik türü: {chart_type}",

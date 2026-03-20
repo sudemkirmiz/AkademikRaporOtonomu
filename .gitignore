@@ -35,6 +35,9 @@ ENV/
 .idea/
 *.swp
 *.swo
+.gemini/
+.agents/
+pyrightconfig.json
 
 # Project Specific
 data/chroma_db/

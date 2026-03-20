@@ -15,6 +15,8 @@ import base64
 import json
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 # ── Proje kök dizinini Python yoluna ekle ─────────────────────────────
@@ -63,6 +65,13 @@ _DEFAULTS: dict = {
     "anthropic_api_key": "",
     "anthropic_model": "claude-3-5-sonnet-20241022",
     "ai_chart_json": "",
+    # Background generation state
+    "bg_generation_running": False,
+    "bg_generation_status": "",
+    "bg_generation_progress": 0,
+    "bg_generation_current_section": 0,
+    "bg_generation_total_sections": 0,
+    "bg_generation_errors": [],
 }
 for _k, _v in _DEFAULTS.items():
     if _k not in st.session_state:
@@ -565,9 +574,9 @@ with st.sidebar:
     _PAGES = [
         "📚 Veri Odası",
         "⚙️ Proje & Şablon",
+        "📊 Grafik Oluşturucu",
         "🧠 Otonom Üretim",
         "📥 Düzenleme & Dışa Aktar",
-        "📊 Grafik Oluşturucu",
     ]
 
     page = st.radio(
@@ -864,8 +873,127 @@ def page_project_setup():
 
 
 # ══════════════════════════════════════════════════════════════════════
-#  SAYFA 3:  🧠 Otonom Üretim  (SSE Streaming)
+#  SAYFA 3:  🧠 Otonom Üretim  (Background Thread + Polling)
 # ══════════════════════════════════════════════════════════════════════
+
+def _run_background_generation(
+    sections: list[str],
+    full_summary: str,
+    llm_fields: dict,
+    backend_url: str,
+    shared: dict,
+) -> None:
+    """
+    Arka plan thread'inde çalışan rapor üretim fonksiyonu.
+
+    KRİTİK: Bu fonksiyon Streamlit API'si KULLANMAZ (st.write, st.progress vb. YOK).
+    Sonuçları SADECE düz bir Python dict'ine (`shared`) yazar.
+    Streamlit'in ScriptRunContext kısıtlamasını bu şekilde aşar.
+    """
+    report_data: list[dict] = []
+    errors: list[str] = []
+    logs: list[str] = []
+    total = len(sections)
+
+    for sec_idx, section_title in enumerate(sections):
+        shared["current_section"] = sec_idx
+        pct = int(((sec_idx) / total) * 100)
+        shared["progress"] = min(pct + 5, 99)
+        shared["status"] = f"📝 Bölüm {sec_idx + 1}/{total}: {section_title}"
+        logs.append(f"📝 Bölüm {sec_idx + 1}/{total}: {section_title} başlatıldı")
+        shared["logs"] = list(logs)
+
+        try:
+            payload = {
+                "section_title": section_title,
+                "project_summary": full_summary,
+                "n_results": 5,
+                **llm_fields,
+            }
+
+            resp = requests.post(
+                f"{backend_url}/api/generate/report/stream",
+                json=payload, stream=True, timeout=300,
+            )
+            resp.raise_for_status()
+
+            section_content = ""
+
+            for raw_line in resp.iter_lines(decode_unicode=True):
+                if not raw_line:
+                    continue
+
+                line = raw_line
+                if line.startswith("data: "):
+                    line = line[6:]
+                if line == "[DONE]":
+                    break
+
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+
+                event_type = event.get("event", "")
+
+                if event_type == "agent_status":
+                    agent_status = event.get("status", "")
+                    message = event.get("message", "")
+                    if agent_status == "researching":
+                        log_msg = f"🔍 [{section_title}] {message or 'ChromaDB referansları çekiliyor…'}"
+                    elif agent_status == "writing":
+                        log_msg = f"✍️ [{section_title}] {message or 'Akademik metin yazılıyor…'}"
+                    elif agent_status == "reviewing":
+                        log_msg = f"🧐 [{section_title}] {message or 'Dil ve halüsinasyon kontrolü…'}"
+                    else:
+                        log_msg = f"ℹ️ [{section_title}] {message}"
+                    shared["status"] = log_msg
+                    logs.append(log_msg)
+                    shared["logs"] = list(logs)
+
+                elif event_type == "result":
+                    data = event.get("data", {})
+                    section_content = data.get("edited_content", data.get("content", ""))
+                    if isinstance(section_content, dict):
+                        section_content = section_content.get("edited_content",
+                            section_content.get("content", str(section_content)))
+                    if not isinstance(section_content, str):
+                        section_content = str(section_content) if section_content else ""
+
+                elif event_type == "error":
+                    error_msg = event.get("message", "Bilinmeyen hata")
+                    errors.append(f"{section_title}: {error_msg}")
+                    logs.append(f"❌ [{section_title}] Hata: {error_msg}")
+                    shared["logs"] = list(logs)
+
+            report_data.append({"title": section_title, "content": section_content})
+            logs.append(f"✅ [{section_title}] Tamamlandı")
+            shared["logs"] = list(logs)
+
+        except requests.exceptions.ConnectionError:
+            errors.append(f"{section_title}: Backend'e bağlanılamadı ({backend_url})")
+            report_data.append({"title": section_title, "content": ""})
+            logs.append(f"❌ [{section_title}] Backend bağlantı hatası")
+            shared["logs"] = list(logs)
+        except Exception as e:
+            errors.append(f"{section_title}: {e}")
+            report_data.append({"title": section_title, "content": ""})
+            logs.append(f"❌ [{section_title}] Hata: {e}")
+            shared["logs"] = list(logs)
+
+        # Her bölüm bittiğinde paylaşılan dict'i güncelle
+        shared["report_data"] = list(report_data)
+        shared["progress"] = int(((sec_idx + 1) / total) * 100)
+
+    # Üretim tamamlandı
+    shared["progress"] = 100
+    shared["status"] = "✅ Tüm bölümler üretildi!"
+    shared["errors"] = list(errors)
+    shared["is_running"] = False
+    shared["is_done"] = True
+    logs.append("🎉 Rapor üretimi tamamlandı!")
+    shared["logs"] = list(logs)
+
 
 def page_generation():
     st.markdown("""
@@ -913,132 +1041,145 @@ def page_generation():
     </div>
     """, unsafe_allow_html=True)
 
-    btn_col = st.columns([1, 2, 1])[1]
-    with btn_col:
-        start_btn = st.button(
-            "🚀  Üretimi Başlat", type="primary",
-            use_container_width=True, key="start_generation",
+    # ── Paylaşılan dict'ten durum bilgisi oku ─────────────────────────
+    shared: dict | None = st.session_state.get("_bg_shared", None)
+    is_running = shared is not None and shared.get("is_running", False)
+    is_done = shared is not None and shared.get("is_done", False)
+
+    # Eğer thread tamamlandıysa, sonuçları session_state'e aktar
+    if is_done and shared is not None:
+        st.session_state.report_data = shared.get("report_data", [])
+        st.session_state.generation_done = True
+        st.session_state.bg_generation_running = False
+
+    # ── Başlat Butonu ──────────────────────────────────────────────────
+    if not is_running:
+        btn_col = st.columns([1, 2, 1])[1]
+        with btn_col:
+            start_btn = st.button(
+                "🚀  Üretimi Başlat", type="primary",
+                use_container_width=True, key="start_generation",
+            )
+
+        if start_btn:
+            # Düz Python dict — thread bu dict'e yazar, Streamlit API kullanmaz
+            shared_state: dict = {
+                "is_running": True,
+                "is_done": False,
+                "status": "Hazırlanıyor…",
+                "progress": 0,
+                "current_section": 0,
+                "total_sections": len(sections),
+                "report_data": [],
+                "errors": [],
+                "logs": [],
+            }
+            # Bu referansı session_state içinde sakla (sadece set anında 1 kez)
+            st.session_state["_bg_shared"] = shared_state
+            st.session_state.report_data = []
+            st.session_state.generation_done = False
+            st.session_state.bg_generation_running = True
+
+            full_summary = (
+                f"Proje Adı: {project_name}\n"
+                f"Takım: {team_name}\n\n"
+                f"Proje Özeti:\n{project_summary}"
+            )
+            llm_fields = _get_llm_payload()
+
+            thread = threading.Thread(
+                target=_run_background_generation,
+                args=(sections, full_summary, llm_fields, BACKEND_URL, shared_state),
+                daemon=True,
+            )
+            thread.start()
+            time.sleep(0.3)
+            st.rerun()
+
+    # ── Üretim Devam Ediyor — Polling ile Canlı İlerleme ─────────────
+    if is_running and shared is not None:
+        progress = shared.get("progress", 0)
+        status_msg = shared.get("status", "Çalışıyor…")
+        current_sec = shared.get("current_section", 0)
+        total_sec = shared.get("total_sections", 0)
+        logs = shared.get("logs", [])
+
+        st.progress(min(progress, 99) / 100, text=status_msg)
+
+        st.markdown(f"""
+        <div class="glass-card">
+            <h3>⏳ Üretim Devam Ediyor…</h3>
+            <p style="color:var(--text-secondary); margin:0;">
+                Bölüm {current_sec + 1}/{total_sec} üretiliyor. Sayfa değiştirseniz bile işlem arka planda devam eder.
+            </p>
+        </div>
+        """, unsafe_allow_html=True)
+
+        # Tamamlanan bölümleri göster
+        report_data = shared.get("report_data", [])
+        for idx, section in enumerate(report_data):
+            title = section.get("title", f"Bölüm {idx + 1}")
+            content = section.get("content", "")
+            if content:
+                st.markdown(f"""
+                <div class="report-section">
+                    <h4>✅ {idx + 1}. {title}</h4>
+                </div>
+                """, unsafe_allow_html=True)
+                with st.expander(f"İçeriği göster", expanded=False):
+                    st.markdown(content)
+
+        # Son logları göster
+        if logs:
+            with st.expander(f"📋 Ajan Logları ({len(logs)} kayıt)", expanded=True):
+                for log_entry in logs[-10:]:  # Son 10 log
+                    st.text(log_entry)
+
+        # Otomatik yenileme — 1 saniye bekle, sonra sayfayı yenile
+        time.sleep(1)
+        st.rerun()
+
+    # ── Üretim Tamamlandı ─────────────────────────────────────────────
+    elif is_done:
+        report_data = st.session_state.get("report_data", [])
+        errors = shared.get("errors", []) if shared else []
+
+        st.progress(1.0, text="✅ Tüm bölümler üretildi!")
+
+        generated_count = sum(1 for r in report_data if r.get("content"))
+        st.success(
+            f"🎉 Rapor üretimi tamamlandı! "
+            f"{generated_count}/{len(sections)} bölüm başarıyla oluşturuldu."
         )
 
-    if not start_btn:
-        if st.session_state.report_data:
+        if errors:
+            with st.expander("⚠️ Üretim sırasında hatalar oluştu", expanded=False):
+                for err in errors:
+                    st.error(err)
+
+        # Tamamlanan bölümleri göster
+        for idx, section in enumerate(report_data):
+            title = section.get("title", f"Bölüm {idx + 1}")
+            content = section.get("content", "")
+            with st.expander(f"📑 {idx + 1}. {title}", expanded=False):
+                if content:
+                    st.markdown(content)
+                else:
+                    st.warning("Bu bölüm üretilemedi.")
+
+        # Logları göster
+        if shared and shared.get("logs"):
+            with st.expander("📋 Üretim Logları", expanded=False):
+                for log_entry in shared["logs"]:
+                    st.text(log_entry)
+
+        st.button("💾  Kaydet & Devam Et  ▶", type="primary", use_container_width=True,
+                  key="save_and_continue", on_click=_go_to_page, args=("📥 Düzenleme & Dışa Aktar",))
+
+    else:
+        # Henüz üretim başlatılmadı, önceki veriler varsa göster
+        if st.session_state.get("report_data"):
             st.info("ℹ️ Önceki üretim verileri mevcut. Yeniden başlatmak için butona basın.")
-        st.stop()
-
-    # ── SSE Streaming ile Üretim ──────────────────────────────────────
-    st.session_state.report_data = []
-    st.session_state.generation_done = False
-
-    full_summary = (
-        f"Proje Adı: {project_name}\n"
-        f"Takım: {team_name}\n\n"
-        f"Proje Özeti:\n{project_summary}"
-    )
-
-    llm_fields = _get_llm_payload()
-    progress_bar = st.progress(0, text="Hazırlanıyor…")
-    report_data: list[dict] = []
-
-    for sec_idx, section_title in enumerate(sections):
-        pct_base = int((sec_idx / len(sections)) * 100)
-        progress_bar.progress(
-            min(pct_base + 5, 99),
-            text=f"Bölüm {sec_idx + 1}/{len(sections)}: {section_title}",
-        )
-
-        with st.status(f"📝 Bölüm {sec_idx + 1}: {section_title}", expanded=True) as status:
-            try:
-                payload = {
-                    "section_title": section_title,
-                    "project_summary": full_summary,
-                    "n_results": 5,
-                    **llm_fields,
-                }
-
-                resp = requests.post(
-                    f"{BACKEND_URL}/api/generate/report/stream",
-                    json=payload, stream=True, timeout=300,
-                )
-                resp.raise_for_status()
-
-                section_content = ""
-
-                for raw_line in resp.iter_lines(decode_unicode=True):
-                    if not raw_line:
-                        continue
-
-                    line = raw_line
-                    if line.startswith("data: "):
-                        line = line[6:]
-                    if line == "[DONE]":
-                        break
-
-                    try:
-                        event = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-
-                    event_type = event.get("event", "")
-
-                    if event_type == "agent_status":
-                        agent_status = event.get("status", "")
-                        message = event.get("message", "")
-                        if agent_status == "researching":
-                            status.update(label="🔍 Araştırmacı Ajan literatürü tarıyor…", state="running")
-                            st.write(f"🔍 {message}" if message else "🔍 ChromaDB'den referanslar çekiliyor…")
-                        elif agent_status == "writing":
-                            status.update(label="✍️ Yazar Ajan taslağı oluşturuyor…", state="running")
-                            st.write(f"✍️ {message}" if message else "✍️ Akademik metin yazılıyor…")
-                        elif agent_status == "reviewing":
-                            status.update(label="🧐 Editör Ajan metni denetliyor…", state="running")
-                            st.write(f"🧐 {message}" if message else "🧐 Dil ve halüsinasyon kontrolü yapılıyor…")
-
-                    elif event_type == "result":
-                        data = event.get("data", {})
-                        section_content = data.get("edited_content", data.get("content", ""))
-                        # Güvenlik: dict gelirse string'e çevir
-                        if isinstance(section_content, dict):
-                            section_content = section_content.get("edited_content",
-                                section_content.get("content", str(section_content)))
-                        if not isinstance(section_content, str):
-                            section_content = str(section_content) if section_content else ""
-                        feedback = data.get("feedback", "")
-                        status.update(label=f"✅ {section_title} — Tamamlandı", state="complete")
-                        st.markdown(section_content)
-                        if feedback:
-                            st.caption(f"💡 Editör notu: {feedback}")
-
-                    elif event_type == "error":
-                        error_msg = event.get("message", "Bilinmeyen hata")
-                        status.update(label=f"❌ {section_title} — Hata", state="error")
-                        st.error(f"LLM Hatası: {error_msg}")
-
-                report_data.append({"title": section_title, "content": section_content})
-
-            except requests.exceptions.ConnectionError:
-                status.update(label=f"❌ {section_title} — Bağlantı Hatası", state="error")
-                st.error(
-                    f"Backend'e bağlanılamadı (`{BACKEND_URL}`). "
-                    "Lütfen FastAPI sunucusunun çalıştığından emin olun."
-                )
-                report_data.append({"title": section_title, "content": ""})
-            except Exception as e:
-                status.update(label=f"❌ {section_title} — Hata", state="error")
-                st.error(f"Hata: {e}")
-                report_data.append({"title": section_title, "content": ""})
-
-    progress_bar.progress(100, text="✅ Tüm bölümler üretildi!")
-    st.session_state.report_data = report_data
-    st.session_state.generation_done = True
-
-    st.balloons()
-    generated_count = sum(1 for r in report_data if r["content"])
-    st.success(
-        f"🎉 Rapor üretimi tamamlandı! "
-        f"{generated_count}/{len(sections)} bölüm başarıyla oluşturuldu."
-    )
-    st.button("💾  Kaydet & Devam Et  ▶", type="primary", use_container_width=True,
-              key="save_and_continue", on_click=_go_to_page, args=("📥 Düzenleme & Dışa Aktar",))
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -1049,14 +1190,15 @@ def page_smart_charts():
     st.markdown("""
     <div class="header-bar animate-in">
         <h1>📊 Grafik Oluşturucu</h1>
-        <p>Grafik türünü seçin, verilerinizi girin, önizleyin ve PNG olarak indirin.</p>
+        <p>Sidebar'dan grafik ayarlarını yapın, önizleyin, ardından rapora ekleyin veya indirin.</p>
     </div>
     """, unsafe_allow_html=True)
 
-    col_config, col_preview = st.columns([2, 3], gap="large")
-
-    # ── Sol: Grafik Ayarları ──────────────────────────────────────────
-    with col_config:
+    # ══════════════════════════════════════════════════════════════════
+    #  SIDEBAR: Grafik Ayarları Formu
+    # ══════════════════════════════════════════════════════════════════
+    with st.sidebar:
+        st.markdown("---")
         st.markdown('<div class="section-title">🎨 Grafik Ayarları</div>', unsafe_allow_html=True)
 
         chart_type = st.selectbox(
@@ -1066,18 +1208,30 @@ def page_smart_charts():
             key="chart_type_select",
         )
 
+        # ── Hedef Bölüm Seçimi ────────────────────────────────────────
+        template_key = st.session_state.get("selected_template_key", "teknofest")
+        tmpl = TEMPLATES.get(template_key, TEMPLATES["teknofest"])
+        section_list = tmpl["sections"]
+        section_options = {i: f"{i + 1}. {s}" for i, s in enumerate(section_list)}
+
+        selected_section_id = st.selectbox(
+            "📑 Hedef Bölüm",
+            options=list(section_options.keys()),
+            format_func=lambda k: section_options[k],
+            key="chart_target_section",
+        )
+
         st.markdown("---")
 
         # ── Kullanıcı dostu form alanları ─────────────────────────────
         chart_title = st.text_input("Grafik Başlığı", value="Grafik", key="chart_title_input")
 
         if chart_type in ("pie", "bar", "radar"):
-            # Etiket / Değer çiftleri
             st.caption("📝 Etiketler ve değerler (her satıra bir tane):")
             default_labels = "Yapay Zeka\nRobotik\nIoT\nBulut"
             default_values = "35\n25\n20\n20"
-            labels_str = st.text_area("Etiketler", value=default_labels, height=120, key="chart_labels")
-            values_str = st.text_area("Değerler", value=default_values, height=120, key="chart_values")
+            labels_str = st.text_area("Etiketler", value=default_labels, height=100, key="chart_labels")
+            values_str = st.text_area("Değerler", value=default_values, height=100, key="chart_values")
 
             labels = [l.strip() for l in labels_str.strip().split("\n") if l.strip()]
             try:
@@ -1090,7 +1244,7 @@ def page_smart_charts():
 
         elif chart_type == "timeline":
             st.caption("📅 Olaylar (isim, başlangıç ayı, bitiş ayı):")
-            n_events = st.number_input("Olay sayısı", min_value=1, max_value=20, value=4, key="n_events")
+            n_events = st.number_input("Olay sayısı", min_value=1, max_value=3, value=min(3, 4), key="n_events")
             events = []
             for i in range(int(n_events)):
                 ec1, ec2, ec3 = st.columns([3, 1, 1])
@@ -1105,7 +1259,7 @@ def page_smart_charts():
 
         else:  # architecture / flowchart
             st.caption("🏗️ Kutular (isim, X pozisyonu, Y pozisyonu):")
-            n_boxes = st.number_input("Kutu sayısı", min_value=1, max_value=20, value=4, key="n_boxes")
+            n_boxes = st.number_input("Kutu sayısı", min_value=1, max_value=4, value=4, key="n_boxes")
             boxes = []
             for i in range(int(n_boxes)):
                 bc1, bc2, bc3 = st.columns([3, 1, 1])
@@ -1121,63 +1275,137 @@ def page_smart_charts():
         st.markdown("---")
 
         # Gelişmiş: ham JSON düzenleme
-        with st.expander("🔧 Gelişmiş: JSON Düzenle"):
+        with st.expander("🔧 JSON Düzenle"):
+            use_custom_json = st.toggle("JSON'dan al", key="use_custom_json")
+            if not use_custom_json:
+                st.session_state["chart_json_advanced"] = json.dumps(chart_data, ensure_ascii=False, indent=2)
+
             chart_data_str = st.text_area(
                 "JSON",
                 value=json.dumps(chart_data, ensure_ascii=False, indent=2),
-                height=200,
+                height=150,
                 key="chart_json_advanced",
             )
-            try:
-                chart_data = json.loads(chart_data_str)
-            except json.JSONDecodeError:
-                st.error("JSON formatı hatalı, form alanlarındaki değerler kullanılacak.")
+            if use_custom_json:
+                try:
+                    chart_data = json.loads(chart_data_str)
+                except json.JSONDecodeError:
+                    st.error("JSON formatı hatalı.")
 
+        # ── Sidebar: Oluştur/Önizle Butonu ────────────────────────────
         preview_btn = st.button(
-            "👁️  Önizle & İndir",
+            "🎨  Grafiği Oluştur / Önizle",
             use_container_width=True,
             key="chart_preview_btn",
             type="primary",
         )
 
-    # ── Sağ: Grafik Önizleme ─────────────────────────────────────────
-    with col_preview:
+    # ══════════════════════════════════════════════════════════════════
+    #  ANA EKRAN: Önizleme & Eylem Butonları
+    # ══════════════════════════════════════════════════════════════════
+
+    # Sidebar butonuna basıldıysa → backend'den grafik üret ve session_state'e geçici kaydet
+    if preview_btn:
+        try:
+            resp = requests.post(
+                f"{BACKEND_URL}/api/chart/preview",
+                json={
+                    "chart_type": chart_type,
+                    "chart_data": chart_data,
+                    "title": chart_data.get("title", "Grafik"),
+                },
+                timeout=30,
+            )
+            resp.raise_for_status()
+            # Geçici önizleme olarak session_state'e kaydet (rapora EKLEMEDİ)
+            st.session_state["_chart_preview"] = {
+                "image_bytes": resp.content,
+                "title": chart_data.get("title", "Grafik"),
+                "chart_type": chart_type,
+                "section_id": selected_section_id,
+                "section_name": section_options.get(selected_section_id, ""),
+            }
+        except requests.exceptions.ConnectionError:
+            st.error("Backend'e bağlanılamadı. FastAPI sunucusunu kontrol edin.")
+            st.session_state.pop("_chart_preview", None)
+        except Exception as e:
+            st.error(f"Grafik oluşturma hatası: {e}")
+            st.session_state.pop("_chart_preview", None)
+
+    # ── Önizleme Görüntüsü & Eylem Butonları ─────────────────────────
+    preview = st.session_state.get("_chart_preview", None)
+
+    if preview is not None:
         st.markdown('<div class="section-title">🖼️ Önizleme</div>', unsafe_allow_html=True)
+        st.image(
+            preview["image_bytes"],
+            caption=preview["title"],
+            use_container_width=True,
+        )
 
-        if preview_btn:
-            try:
-                resp = requests.post(
-                    f"{BACKEND_URL}/api/chart/preview",
-                    json={
-                        "chart_type": chart_type,
-                        "chart_data": chart_data,
-                        "title": chart_data.get("title", "Grafik"),
-                    },
-                    timeout=30,
-                )
-                resp.raise_for_status()
-                image_bytes = resp.content
-                st.image(image_bytes, caption=chart_data.get("title", "Grafik"), use_container_width=True)
+        st.markdown("")  # spacing
 
-                # PNG İndirme butonu
-                safe_title = str(chart_data.get("title", "grafik")).replace(" ", "_")[:30]
-                st.download_button(
-                    label="📥  PNG Olarak İndir",
-                    data=image_bytes,
-                    file_name=f"{safe_title}.png",
-                    mime="image/png",
-                    type="primary",
-                    use_container_width=True,
-                    key="chart_download_btn",
-                )
+        # ── 3 Eylem Butonu ────────────────────────────────────────────
+        btn1, btn2, btn3 = st.columns(3, gap="medium")
 
-            except requests.exceptions.ConnectionError:
-                st.error("Backend'e bağlanılamadı. FastAPI sunucusunu kontrol edin.")
-            except Exception as e:
-                st.error(f"Grafik oluşturma hatası: {e}")
+        with btn1:
+            safe_title = str(preview["title"]).replace(" ", "_")[:30]
+            st.download_button(
+                label="📥  PNG Olarak İndir",
+                data=preview["image_bytes"],
+                file_name=f"{safe_title}.png",
+                mime="image/png",
+                use_container_width=True,
+                key="chart_download_btn",
+            )
 
-        else:
-            st.caption("Grafik türünü seçin, bilgileri doldurun ve **Önizle & İndir** butonuna basın.")
+        with btn2:
+            if st.button("📎  Rapora Ekle", use_container_width=True, key="chart_add_to_report_btn", type="primary"):
+                chart_entry = {
+                    "section_id": preview["section_id"],
+                    "title": preview["title"],
+                    "chart_type": preview["chart_type"],
+                    "image_bytes": preview["image_bytes"],
+                }
+                if "charts" not in st.session_state:
+                    st.session_state["charts"] = []
+                st.session_state["charts"].append(chart_entry)
+                st.session_state["_chart_just_added"] = preview["section_name"]
+                st.rerun()
+
+        with btn3:
+            if st.button("🔄  Temizle", use_container_width=True, key="chart_clear_btn"):
+                st.session_state.pop("_chart_preview", None)
+                st.session_state.pop("_chart_just_added", None)
+                st.rerun()
+
+        # ── Başarı bildirim mesajı (sadece Rapora Ekle sonrası) ───────
+        just_added_section = st.session_state.pop("_chart_just_added", None)
+        if just_added_section:
+            st.success(f"✅ Grafik **{just_added_section}** bölümüne eklendi!")
+
+    else:
+        # Henüz önizleme yok
+        st.markdown('<div class="section-title">🖼️ Önizleme</div>', unsafe_allow_html=True)
+        st.markdown("""
+        <div class="glass-card" style="text-align:center; padding: 60px 20px;">
+            <p style="color:var(--text-secondary); font-size: 1.1rem;">
+                📊 Sidebar'dan grafik ayarlarını yapın ve <strong>Grafiği Oluştur / Önizle</strong> butonuna basın.
+            </p>
+        </div>
+        """, unsafe_allow_html=True)
+
+    # ── Mevcut Grafikler Özeti ────────────────────────────────────────
+    charts = st.session_state.get("charts", [])
+    if charts:
+        st.markdown("---")
+        st.markdown(f'<div class="section-title">📋 Rapora Eklenmiş Grafikler ({len(charts)})</div>', unsafe_allow_html=True)
+        cols = st.columns(min(len(charts), 4))
+        for ci, cd in enumerate(charts):
+            with cols[ci % min(len(charts), 4)]:
+                st.image(cd["image_bytes"], caption=cd.get("title", "Grafik"), use_container_width=True)
+                sec_name = section_options.get(cd.get("section_id", 0), "?")
+                st.caption(f"📑 {sec_name}")
 
 
 
@@ -1267,6 +1495,21 @@ def page_edit_and_export():
             for ci, cd in enumerate(section_charts):
                 with cols[ci % 3]:
                     st.image(cd["image_bytes"], caption=cd.get("title", "Grafik"), use_container_width=True)
+                    # Grafiği kaldır butonu
+                    # Global charts listesindeki indeksi bul
+                    all_charts = st.session_state.get("charts", [])
+                    try:
+                        global_idx = all_charts.index(cd)
+                    except ValueError:
+                        global_idx = -1
+                    if global_idx >= 0:
+                        if st.button(
+                            "🗑️ Kaldır",
+                            key=f"del_chart_{idx}_{ci}",
+                            use_container_width=True,
+                        ):
+                            st.session_state["charts"].pop(global_idx)
+                            st.rerun()
 
         st.markdown("---")
 
